@@ -38,7 +38,6 @@ jobs:
       # 🔐 Secrets (keep private)
       GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
       NOVEL_SLUG: ${{ secrets.NOVEL_SLUG }}
-      NOVEL_ID: ${{ secrets.NOVEL_ID }}
       PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
 
       # 🧮 Inputs
@@ -67,13 +66,35 @@ jobs:
           cd translator_repo
           git checkout $TRANSLATOR_BRANCH
 
-      # 4️⃣ Set up Python
+      # 4️⃣ Verify chapter XML exists on that branch (required TTS input)
+      - name: Verify XML input exists
+        run: |
+          cd translator_repo
+          XML_DIR="output/xml/${NOVEL_SLUG}"
+          echo "Branch: ${TRANSLATOR_BRANCH}"
+          echo "Looking for XML in ${XML_DIR}"
+
+          if [ ! -d "$XML_DIR" ]; then
+            echo "::error::Missing ${XML_DIR} on branch ${TRANSLATOR_BRANCH}. Commit/push chapter XML to that branch first."
+            exit 1
+          fi
+
+          xml_count=$(ls "$XML_DIR"/chap_*.xml 2>/dev/null | wc -l | tr -d ' ')
+          if [ "$xml_count" -eq 0 ]; then
+            echo "::error::No chap_*.xml files in ${XML_DIR} on branch ${TRANSLATOR_BRANCH}."
+            exit 1
+          fi
+
+          echo "Found ${xml_count} XML file(s)"
+          ls "$XML_DIR" | head -n 10 || true
+
+      # 5️⃣ Set up Python
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      # 5️⃣ Create virtualenv and install dependencies (TTS needs google-genai>=2.25.0)
+      # 6️⃣ Create virtualenv and install dependencies (TTS needs google-genai>=2.25.0)
       - name: Create virtualenv and install dependencies
         run: |
           cd translator_repo
@@ -82,39 +103,20 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # 6️⃣ Verify translations JSON exists (XML is built from this)
-      - name: Verify translations JSON exists
-        run: |
-          cd translator_repo
-          FILE="output/translations/${NOVEL_SLUG}-novel.json"
-          echo "Looking for ${FILE}"
-          if [ ! -f "$FILE" ]; then
-            echo "::error::Missing ${FILE}. Run Novel Translator first so translations are committed to this branch."
-            exit 1
-          fi
-          ls -lh "$FILE"
-
-      # 7️⃣ Build chapter XML from translations (same chapter range)
-      - name: Build chapter XML
-        run: |
-          cd translator_repo
-          source venv/bin/activate
-          python -u action/server_xml_builder.py
-
-      # 8️⃣ Create audio output folder
+      # 7️⃣ Create audio output folder
       - name: Create audio output folder
         run: |
           cd translator_repo
           mkdir -p "output/audio/${NOVEL_SLUG}"
 
-      # 9️⃣ Run TTS from translator repo
+      # 8️⃣ Run TTS from translator repo
       - name: Run Text-to-Speech
         run: |
           cd translator_repo
           source venv/bin/activate
           python -u action/server_tts.py
 
-      # 🔟 Upload WAV artifacts (easy download from Actions UI)
+      # 9️⃣ Upload WAV artifacts (easy download from Actions UI)
       - name: Upload audio artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -124,27 +126,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # 1️⃣1️⃣ Commit WAV (+ XML) output back to private translator repo
-      - name: Commit audio and XML to private translator repo
+      # 🔟 Commit WAV output back to private translator repo
+      - name: Commit audio to private translator repo
         run: |
           cd translator_repo
           git config user.name "actions-bot"
           git config user.email "actions@github.com"
 
           AUDIO_DIR="output/audio/${NOVEL_SLUG}"
-          XML_DIR="output/xml/${NOVEL_SLUG}"
-
-          if [ -d "$XML_DIR" ]; then
-            git add "$XML_DIR"/*.xml || true
-          fi
 
           if [ -d "$AUDIO_DIR" ] && ls "$AUDIO_DIR"/*.wav >/dev/null 2>&1; then
             git add "$AUDIO_DIR"/*.wav
-          fi
-
-          if git diff --cached --quiet; then
-            echo "⚠️ Nothing new to commit"
-          else
-            git commit -m "Auto TTS chapters ${START_CHAPTER}-${END_CHAPTER}"
+            git diff --cached --quiet || git commit -m "Auto TTS chapters ${START_CHAPTER}-${END_CHAPTER}"
             git push origin $TRANSLATOR_BRANCH
+          else
+            echo "⚠️ No WAV files found in $AUDIO_DIR, skipping commit"
           fi

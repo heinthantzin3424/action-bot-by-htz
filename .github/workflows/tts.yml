@@ -1,0 +1,134 @@
+name: Novel Text-to-Speech
+
+on:
+  workflow_dispatch:
+    inputs:
+      START_CHAPTER:
+        description: "Start chapter"
+        required: true
+        default: "1"
+      END_CHAPTER:
+        description: "End chapter"
+        required: true
+        default: "1"
+      START_API_INDEX:
+        description: "Start Gemini API key index"
+        required: true
+        default: "0"
+      GEMINI_TTS_MODEL_NAME:
+        description: "Gemini TTS model"
+        required: true
+        default: "gemini-2.5-flash-preview-tts"
+      GEMINI_TTS_VOICE:
+        description: "Gemini prebuilt voice name"
+        required: true
+        default: "Schedar"
+      TRANSLATOR_BRANCH:
+        description: "Translator repo branch to checkout"
+        required: true
+        default: "main"
+
+jobs:
+  tts:
+    name: Generate chapter audio
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    env:
+      # 🔐 Secrets (keep private)
+      GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+      NOVEL_SLUG: ${{ secrets.NOVEL_SLUG }}
+      PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+
+      # 🧮 Inputs
+      START_CHAPTER: ${{ inputs.START_CHAPTER }}
+      END_CHAPTER: ${{ inputs.END_CHAPTER }}
+      START_API_INDEX: ${{ inputs.START_API_INDEX }}
+      GEMINI_TTS_MODEL_NAME: ${{ inputs.GEMINI_TTS_MODEL_NAME }}
+      GEMINI_TTS_VOICE: ${{ inputs.GEMINI_TTS_VOICE }}
+      TRANSLATOR_BRANCH: ${{ inputs.TRANSLATOR_BRANCH }}
+
+    steps:
+      # 1️⃣ Checkout THIS repo (control repo)
+      - name: Checkout control repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+
+      # 2️⃣ Clone the private translator repo
+      - name: Clone translator repo
+        run: |
+          git clone https://$PAT_TOKEN@github.com/heinthantzin-6373/novel-translator-by-htz.git translator_repo
+
+      # 3️⃣ Checkout specific branch in translator repo
+      - name: Checkout translator branch
+        run: |
+          cd translator_repo
+          git checkout $TRANSLATOR_BRANCH
+
+      # 4️⃣ Set up Python
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 5️⃣ Create virtualenv and install dependencies (TTS needs google-genai>=2.25.0)
+      - name: Create virtualenv and install dependencies
+        run: |
+          cd translator_repo
+          python -m venv venv
+          source venv/bin/activate
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # 6️⃣ Verify chapter XML exists (TTS input)
+      - name: Verify XML input exists
+        run: |
+          cd translator_repo
+          XML_DIR="output/xml/${NOVEL_SLUG}"
+          echo "Looking for XML in ${XML_DIR}"
+          if [ ! -d "$XML_DIR" ]; then
+            echo "::error::Missing ${XML_DIR}. Commit/push chapter XML in the translator repo before running TTS."
+            exit 1
+          fi
+          ls "$XML_DIR" | head -n 5 || true
+
+      # 7️⃣ Create audio output folder
+      - name: Create audio output folder
+        run: |
+          cd translator_repo
+          mkdir -p "output/audio/${NOVEL_SLUG}"
+
+      # 8️⃣ Run TTS from translator repo
+      - name: Run Text-to-Speech
+        run: |
+          cd translator_repo
+          source venv/bin/activate
+          python -u action/server_tts.py
+
+      # 9️⃣ Upload WAV artifacts (easy download from Actions UI)
+      - name: Upload audio artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-${{ secrets.NOVEL_SLUG }}-${{ inputs.START_CHAPTER }}-${{ inputs.END_CHAPTER }}
+          path: translator_repo/output/audio/${{ secrets.NOVEL_SLUG }}/*.wav
+          if-no-files-found: warn
+          retention-days: 14
+
+      # 🔟 Commit WAV output back to private translator repo
+      - name: Commit audio to private translator repo
+        run: |
+          cd translator_repo
+          git config user.name "actions-bot"
+          git config user.email "actions@github.com"
+
+          AUDIO_DIR="output/audio/${NOVEL_SLUG}"
+
+          if [ -d "$AUDIO_DIR" ] && ls "$AUDIO_DIR"/*.wav >/dev/null 2>&1; then
+            git add "$AUDIO_DIR"/*.wav
+            git diff --cached --quiet || git commit -m "Auto TTS chapters ${START_CHAPTER}-${END_CHAPTER}"
+            git push origin $TRANSLATOR_BRANCH
+          else
+            echo "⚠️ No WAV files found in $AUDIO_DIR, skipping commit"
+          fi

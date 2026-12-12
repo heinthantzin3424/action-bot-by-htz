@@ -28,9 +28,13 @@ Both are **manual** (`workflow_dispatch`).
 | `GEMINI_MODEL_NAME` | e.g. `models/gemini-3-flash-preview` |
 | `BASE_URL_TEMPLATE` | e.g. `https://cdn.novelworlds.org/novels/{novel_slug}/pack_{pack_num}.zip` |
 
-### TTS notes
+### Required for TTS only
 
-TTS does **not** need extra secrets beyond `PAT_TOKEN`, `NOVEL_SLUG`, and `GEMINI_API_KEYS`.
+| Secret | Example / notes |
+|---|---|
+| `NOVEL_ID` | e.g. `NOV-2600001` (used when building chapter XML) |
+
+### TTS notes
 
 Model / voice are **workflow inputs** (with defaults):
 
@@ -44,15 +48,15 @@ Model / voice are **workflow inputs** (with defaults):
 
 ### TTS prerequisite
 
-Chapter XML must already exist in the translator repo at:
+Translations JSON must already exist on the translator branch (from **Novel Translator**):
 
-`output/xml/${NOVEL_SLUG}/chap_XXXX.xml`
+`output/translations/${NOVEL_SLUG}-novel.json`
 
-TTS writes:
+The TTS workflow builds XML from that JSON, then generates audio:
 
-`output/audio/${NOVEL_SLUG}/chap_XXXX.wav`
+`output/xml/${NOVEL_SLUG}/chap_XXXX.xml` → `output/audio/${NOVEL_SLUG}/chap_XXXX.wav`
 
-WAVs are uploaded as Actions artifacts (14 days) and committed back to the translator branch.
+WAVs are uploaded as Actions artifacts (14 days). XML + WAV are committed back to the translator branch.
 
 ## How to run
 

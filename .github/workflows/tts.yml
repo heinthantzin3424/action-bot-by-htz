@@ -39,6 +39,8 @@ jobs:
       GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
       NOVEL_SLUG: ${{ secrets.NOVEL_SLUG }}
       PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+      # Optional: owner/name of translator repo. Default matches local origin with XML.
+      TRANSLATOR_REPO: ${{ secrets.TRANSLATOR_REPO }}
 
       # 🧮 Inputs
       START_CHAPTER: ${{ inputs.START_CHAPTER }}
@@ -58,30 +60,61 @@ jobs:
       # 2️⃣ Clone the private translator repo
       - name: Clone translator repo
         run: |
-          git clone https://$PAT_TOKEN@github.com/heinthantzin-6373/novel-translator-by-htz.git translator_repo
+          # Prefer TRANSLATOR_REPO secret (owner/name). Fallback keeps old owner for compat.
+          REPO="${TRANSLATOR_REPO:-heinthantzin3424/novel-translator-by-htz}"
+          echo "Cloning github.com/${REPO}"
+          git clone "https://$PAT_TOKEN@github.com/${REPO}.git" translator_repo
 
       # 3️⃣ Checkout specific branch in translator repo
       - name: Checkout translator branch
         run: |
           cd translator_repo
-          git checkout $TRANSLATOR_BRANCH
+          git fetch origin "$TRANSLATOR_BRANCH"
+          git checkout "$TRANSLATOR_BRANCH"
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "REMOTE=$(git remote get-url origin | sed -E 's#https://[^@]+@#https://***@#')"
 
       # 4️⃣ Verify chapter XML exists on that branch (required TTS input)
       - name: Verify XML input exists
         run: |
           cd translator_repo
+
+          # #region agent log
+          {
+            echo "hypothesisId=A"
+            echo "HEAD=$(git rev-parse HEAD)"
+            echo "BRANCH_ENV=${TRANSLATOR_BRANCH}"
+            echo "BRANCH_ACTUAL=$(git branch --show-current)"
+            echo "SLUG_LEN=${#NOVEL_SLUG}"
+            echo "OUTPUT_EXISTS=$([ -d output ] && echo yes || echo no)"
+            echo "OUTPUT_XML_EXISTS=$([ -d output/xml ] && echo yes || echo no)"
+            echo "OUTPUT_TOP=$(ls -1 output 2>/dev/null | tr '\n' ',' || true)"
+            echo "XML_SUBDIRS=$(ls -1 output/xml 2>/dev/null | tr '\n' ',' || true)"
+          } > /tmp/tts-debug-895ddf.txt
+          cat /tmp/tts-debug-895ddf.txt
+          echo "::group::debug-tree"
+          find output -maxdepth 3 -type d 2>/dev/null | head -n 50 || true
+          echo "::endgroup::"
+          # #endregion
+
           XML_DIR="output/xml/${NOVEL_SLUG}"
           echo "Branch: ${TRANSLATOR_BRANCH}"
-          echo "Looking for XML in ${XML_DIR}"
+          echo "Looking for XML in output/xml/<NOVEL_SLUG> (slug_len=${#NOVEL_SLUG})"
+
+          if [ ! -d "output/xml" ]; then
+            echo "::error::Missing output/xml on branch ${TRANSLATOR_BRANCH} (HEAD=$(git rev-parse --short HEAD)). XML is not on this branch tip."
+            exit 1
+          fi
 
           if [ ! -d "$XML_DIR" ]; then
-            echo "::error::Missing ${XML_DIR} on branch ${TRANSLATOR_BRANCH}. Commit/push chapter XML to that branch first."
+            echo "::error::Missing output/xml/<NOVEL_SLUG> (slug_len=${#NOVEL_SLUG}). Available: $(ls -1 output/xml | tr '\n' ' ')"
+            echo "hint=set secret NOVEL_SLUG to one of the Available folder names above"
             exit 1
           fi
 
           xml_count=$(ls "$XML_DIR"/chap_*.xml 2>/dev/null | wc -l | tr -d ' ')
           if [ "$xml_count" -eq 0 ]; then
-            echo "::error::No chap_*.xml files in ${XML_DIR} on branch ${TRANSLATOR_BRANCH}."
+            echo "::error::No chap_*.xml files in output/xml/<NOVEL_SLUG> on branch ${TRANSLATOR_BRANCH}."
             exit 1
           fi
 

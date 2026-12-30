@@ -70,13 +70,35 @@ def list_audio_wavs(translator_dir: Path, novel_slug: str) -> list[tuple[int, st
     return found
 
 
+def write_wav_from_git(translator_dir: Path, rel_path: str, local_path: Path) -> None:
+    result = subprocess.run(
+        ["git", "-C", str(translator_dir), "show", f"HEAD:{rel_path}"],
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode != 0 or not result.stdout:
+        stderr = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise SystemExit(f"git show HEAD:{rel_path} failed: {stderr}")
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    local_path.write_bytes(result.stdout)
+
+
 def materialize_wav(translator_dir: Path, rel_path: str) -> Path:
     local_path = translator_dir / rel_path
     if local_path.is_file() and local_path.stat().st_size > 0:
         return local_path
-    # Sparse clones omit audio blobs until the exact path is requested.
-    run_git(translator_dir, ["sparse-checkout", "add", "--", rel_path], check=False)
-    run_git(translator_dir, ["checkout", "HEAD", "--", rel_path])
+
+    # Cone-mode sparse clones skip nested WAV paths. `git checkout HEAD -- file`
+    # then fails with "pathspec did not match", and `sparse-checkout add` rejects
+    # file paths because cone mode only accepts directories.
+    checkout = run_git(
+        translator_dir,
+        ["checkout", "--ignore-skip-worktree-bits", "HEAD", "--", rel_path],
+        check=False,
+    )
+    if checkout.returncode != 0 or not local_path.is_file() or local_path.stat().st_size <= 0:
+        write_wav_from_git(translator_dir, rel_path, local_path)
+
     if not local_path.is_file() or local_path.stat().st_size <= 0:
         raise SystemExit(f"Failed to materialize WAV file: {rel_path}")
     return local_path
@@ -184,7 +206,8 @@ def delete_and_push(
     start_chapter: int,
     end_chapter: int,
 ) -> None:
-    run_git(translator_dir, ["rm", "-f", "--", *rel_paths])
+    # Materialized WAVs can still sit outside the cone sparse-checkout definition.
+    run_git(translator_dir, ["rm", "--sparse", "-f", "--", *rel_paths])
     status = run_git(translator_dir, ["diff", "--cached", "--quiet"], check=False)
     if status.returncode == 0:
         print("No git changes after delete; skipping commit")

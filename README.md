@@ -9,6 +9,7 @@ GitHub Actions control repo that clones the private [novel-translator-by-htz](ht
 | Novel Translator | `.github/workflows/translate.yml` | `action/server_translater.py` |
 | Novel Text-to-Speech | `.github/workflows/tts.yml` | `action/server_tts.py` |
 | Move Novel Audio to Hugging Face | `.github/workflows/upload-audio.yml` | `action/upload_audio_to_hf.py` |
+| Restore Hugging Face Audio | `.github/workflows/restore-hf-audio.yml` | Git restore on the Hugging Face dataset |
 
 All workflows are **manual** (`workflow_dispatch`).
 
@@ -91,8 +92,31 @@ If the dataset does not exist yet, the workflow creates it as a **private** data
 
 Deleting files from the branch tip does not rewrite git history. Old WAV blobs remain in earlier commits until a separate history rewrite.
 
+### Hugging Face audio restore
+
+This workflow restores deleted files on the same private dataset:
+
+https://huggingface.co/datasets/heinthantzin3424/novel-audio-test
+
+It clones the dataset with Git, checks out the selected paths from `RESTORE_COMMIT`, then creates a new commit and pushes. History stays intact.
+
+Required secret:
+
+| Secret | Example / notes |
+|---|---|
+| `HF_TOKEN` | Hugging Face write token for `heinthantzin3424` |
+
+Workflow inputs:
+
+| Input | Default |
+|---|---|
+| `RESTORE_COMMIT` | `9d28b3b` |
+| `RESTORE_PATH` | empty (restore every file deleted after that commit) |
+
+`RESTORE_COMMIT` must be a commit that still contains the files. If that hash is the deletion commit, use the previous commit instead.
+
 ## How to run
 
 1. Open this repo on GitHub → **Actions**
-2. Pick **Novel Translator**, **Novel Text-to-Speech**, or **Move Novel Audio to Hugging Face**
-3. **Run workflow** → set chapter range / branch → Run
+2. Pick **Novel Translator**, **Novel Text-to-Speech**, **Move Novel Audio to Hugging Face**, or **Restore Hugging Face Audio**
+3. **Run workflow** → set the inputs → Run

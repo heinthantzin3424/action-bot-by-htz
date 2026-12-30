@@ -1,0 +1,137 @@
+name: Restore Hugging Face Audio
+
+on:
+  workflow_dispatch:
+    inputs:
+      RESTORE_COMMIT:
+        description: "Commit that still contains the files to restore"
+        required: true
+        default: "9d28b3b"
+      RESTORE_PATH:
+        description: "Optional file or folder to restore. Leave empty to restore every file deleted after RESTORE_COMMIT."
+        required: false
+        default: ""
+
+jobs:
+  restore-hf-audio:
+    name: Restore deleted dataset files
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_DATASET_ID: heinthantzin3424/novel-audio-test
+      RESTORE_COMMIT: ${{ inputs.RESTORE_COMMIT }}
+      RESTORE_PATH: ${{ inputs.RESTORE_PATH }}
+      DATASET_DIR: hf_dataset
+      GIT_LFS_SKIP_SMUDGE: "1"
+
+    steps:
+      - name: Check Hugging Face token
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Missing secret HF_TOKEN"
+            exit 1
+          fi
+
+      - name: Install Git LFS and Git Xet
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git-lfs unzip
+          git lfs install
+          curl --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/huggingface/xet-core/refs/heads/main/git_xet/install.sh | sudo sh
+          git xet install
+          git lfs version
+          git xet --version
+
+      - name: Clone Hugging Face dataset
+        run: |
+          DATASET_URL="https://huggingface.co/datasets/${HF_DATASET_ID}"
+          echo "Cloning ${DATASET_URL}"
+          git clone "https://hf:${HF_TOKEN}@huggingface.co/datasets/${HF_DATASET_ID}" "$DATASET_DIR"
+          cd "$DATASET_DIR"
+          git remote set-url origin "$DATASET_URL"
+          git config user.name "actions-bot"
+          git config user.email "actions@github.com"
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "BRANCH=$(git branch --show-current)"
+          echo "Recent commits:"
+          git log --oneline -20
+
+      - name: Restore files from commit
+        run: |
+          cd "$DATASET_DIR"
+
+          if ! git rev-parse --verify "${RESTORE_COMMIT}^{commit}" >/dev/null 2>&1; then
+            echo "::error::Commit ${RESTORE_COMMIT} was not found in ${HF_DATASET_ID}."
+            git log --oneline -20
+            exit 1
+          fi
+
+          RESTORE_SHA="$(git rev-parse "${RESTORE_COMMIT}^{commit}")"
+          echo "Restoring from ${RESTORE_SHA}"
+          git show --stat --oneline "$RESTORE_SHA"
+
+          mapfile -t RESTORE_PATHS < <(
+            if [ -n "$RESTORE_PATH" ]; then
+              git ls-tree -r --name-only "$RESTORE_SHA" -- "$RESTORE_PATH"
+            else
+              git diff --name-only --diff-filter=D "$RESTORE_SHA" HEAD
+            fi
+          )
+
+          if [ -n "$RESTORE_PATH" ] && [ "${#RESTORE_PATHS[@]}" -eq 0 ]; then
+            echo "::error::Path ${RESTORE_PATH} was not found in commit ${RESTORE_SHA}."
+            exit 1
+          fi
+
+          if [ "${#RESTORE_PATHS[@]}" -eq 0 ]; then
+            echo "No files to restore from ${RESTORE_SHA}."
+            exit 0
+          fi
+
+          echo "Restoring ${#RESTORE_PATHS[@]} path(s):"
+          printf '  %s\n' "${RESTORE_PATHS[@]}"
+
+          git checkout "$RESTORE_SHA" -- "${RESTORE_PATHS[@]}"
+          git add -- "${RESTORE_PATHS[@]}"
+
+          if git diff --cached --quiet; then
+            echo "Working tree already matches ${RESTORE_SHA} for the selected paths."
+            exit 0
+          fi
+
+          git commit -m "Restore accidentally deleted files from ${RESTORE_COMMIT}"
+          BRANCH="$(git branch --show-current)"
+          git push "https://hf:${HF_TOKEN}@huggingface.co/datasets/${HF_DATASET_ID}" "HEAD:${BRANCH}"
+          echo "Restore push complete. HEAD=$(git rev-parse HEAD)"
+
+      - name: Verify restored files are on the dataset tip
+        run: |
+          cd "$DATASET_DIR"
+          BRANCH="$(git branch --show-current)"
+          git fetch "https://hf:${HF_TOKEN}@huggingface.co/datasets/${HF_DATASET_ID}" "$BRANCH"
+          git checkout -B "$BRANCH" FETCH_HEAD
+
+          RESTORE_SHA="$(git rev-parse "${RESTORE_COMMIT}^{commit}")"
+          missing=0
+
+          if [ -n "$RESTORE_PATH" ]; then
+            mapfile -t EXPECTED < <(git ls-tree -r --name-only "$RESTORE_SHA" -- "$RESTORE_PATH")
+          else
+            mapfile -t EXPECTED < <(git ls-tree -r --name-only "$RESTORE_SHA")
+          fi
+
+          for path in "${EXPECTED[@]}"; do
+            if ! git cat-file -e "HEAD:${path}" 2>/dev/null; then
+              echo "::error::Missing after restore: ${path}"
+              missing=1
+            fi
+          done
+
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+          echo "Verified ${#EXPECTED[@]} file(s) from ${RESTORE_SHA} are present on HEAD."

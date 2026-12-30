@@ -53,7 +53,7 @@ jobs:
       # 2️⃣ Clone the private translator repo
       - name: Clone translator repo
         run: |
-          git clone https://$PAT_TOKEN@github.com/heinthantzin-3424/novel-translator-by-htz.git translator_repo
+          git clone https://$PAT_TOKEN@github.com/heinthantzin3424/novel-translator-by-htz.git translator_repo
 
       # 3️⃣ Checkout specific branch in translator repo
       - name: Checkout translator branch

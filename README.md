@@ -1,6 +1,6 @@
 # action-bot-by-htz
 
-GitHub Actions control repo that clones the private [novel-translator-by-htz](https://github.com/heinthantzin-6373/novel-translator-by-htz) repo, runs translation / TTS, then commits results back.
+GitHub Actions control repo that clones the private [novel-translator-by-htz](https://github.com/heinthantzin3424/novel-translator-by-htz) repo, runs translation / TTS, then commits results back. A separate workflow moves generated chapter audio to Hugging Face.
 
 ## Workflows
 
@@ -8,12 +8,13 @@ GitHub Actions control repo that clones the private [novel-translator-by-htz](ht
 |---|---|---|
 | Novel Translator | `.github/workflows/translate.yml` | `action/server_translater.py` |
 | Novel Text-to-Speech | `.github/workflows/tts.yml` | `action/server_tts.py` |
+| Move Novel Audio to Hugging Face | `.github/workflows/upload-audio.yml` | `action/upload_audio_to_hf.py` |
 
-Both are **manual** (`workflow_dispatch`).
+All workflows are **manual** (`workflow_dispatch`).
 
 ## Secrets to set (repo → Settings → Secrets and variables → Actions)
 
-### Required for both workflows
+### Required for Translate and TTS
 
 | Secret | Example / notes |
 |---|---|
@@ -27,6 +28,12 @@ Both are **manual** (`workflow_dispatch`).
 |---|---|
 | `GEMINI_MODEL_NAME` | e.g. `models/gemini-3-flash-preview` |
 | `BASE_URL_TEMPLATE` | e.g. `https://cdn.novelworlds.org/novels/{novel_slug}/pack_{pack_num}.zip` |
+
+### Optional
+
+| Secret | Example / notes |
+|---|---|
+| `TRANSLATOR_REPO` | `owner/name` of the translator repo. Default: `heinthantzin3424/novel-translator-by-htz` |
 
 ### TTS notes
 
@@ -56,8 +63,36 @@ TTS writes:
 
 WAVs are uploaded as Actions artifacts (14 days) and committed back to the translator branch.
 
+### Hugging Face audio move
+
+This workflow **moves** existing translator WAV files to the private dataset:
+
+https://huggingface.co/datasets/heinthantzin3424/novel-audio-test
+
+Required secrets:
+
+| Secret | Example / notes |
+|---|---|
+| `PAT_TOKEN` | GitHub PAT with `repo` access to clone + push `novel-translator-by-htz` |
+| `NOVEL_SLUG` | e.g. `reverend-insanity` |
+| `HF_TOKEN` | Hugging Face write token for `heinthantzin3424` |
+
+Workflow inputs:
+
+| Input | Default |
+|---|---|
+| `START_CHAPTER` / `END_CHAPTER` | `1` / `1600` |
+| `BATCH_SIZE` | `10` |
+| `TRANSLATOR_BRANCH` | `feature/reverend-insanity` |
+
+The job sparse-clones the translator branch, uploads `output/audio/${NOVEL_SLUG}/chap_XXXX.wav` to `${NOVEL_SLUG}/chap_XXXX.wav` on the dataset, verifies each batch, then deletes those WAV files from the translator branch and pushes.
+
+If the dataset does not exist yet, the workflow creates it as a **private** dataset.
+
+Deleting files from the branch tip does not rewrite git history. Old WAV blobs remain in earlier commits until a separate history rewrite.
+
 ## How to run
 
 1. Open this repo on GitHub → **Actions**
-2. Pick **Novel Translator** or **Novel Text-to-Speech**
+2. Pick **Novel Translator**, **Novel Text-to-Speech**, or **Move Novel Audio to Hugging Face**
 3. **Run workflow** → set chapter range / branch → Run

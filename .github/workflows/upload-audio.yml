@@ -1,0 +1,128 @@
+name: Move Novel Audio to Hugging Face
+
+on:
+  workflow_dispatch:
+    inputs:
+      START_CHAPTER:
+        description: "Start chapter"
+        required: true
+        default: "1"
+      END_CHAPTER:
+        description: "End chapter"
+        required: true
+        default: "1600"
+      BATCH_SIZE:
+        description: "WAV files per upload/delete batch"
+        required: true
+        default: "10"
+      TRANSLATOR_BRANCH:
+        description: "Translator repo branch to checkout"
+        required: true
+        default: "feature/reverend-insanity"
+
+jobs:
+  upload-audio:
+    name: Move chapter audio to Hugging Face
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    env:
+      # Secrets (keep private)
+      PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+      NOVEL_SLUG: ${{ secrets.NOVEL_SLUG }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      TRANSLATOR_REPO: ${{ secrets.TRANSLATOR_REPO }}
+      HF_DATASET_ID: heinthantzin3424/novel-audio-test
+
+      # Inputs
+      START_CHAPTER: ${{ inputs.START_CHAPTER }}
+      END_CHAPTER: ${{ inputs.END_CHAPTER }}
+      BATCH_SIZE: ${{ inputs.BATCH_SIZE }}
+      TRANSLATOR_BRANCH: ${{ inputs.TRANSLATOR_BRANCH }}
+      TRANSLATOR_DIR: translator_repo
+
+    steps:
+      - name: Checkout control repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+
+      - name: Sparse clone translator repo
+        run: |
+          if [ -z "$PAT_TOKEN" ]; then
+            echo "::error::Missing secret PAT_TOKEN"
+            exit 1
+          fi
+          if [ -z "$NOVEL_SLUG" ]; then
+            echo "::error::Missing secret NOVEL_SLUG"
+            exit 1
+          fi
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Missing secret HF_TOKEN"
+            exit 1
+          fi
+
+          REPO="${TRANSLATOR_REPO:-heinthantzin3424/novel-translator-by-htz}"
+          echo "Sparse cloning github.com/${REPO} branch ${TRANSLATOR_BRANCH}"
+          git clone --filter=blob:none --sparse --branch "$TRANSLATOR_BRANCH" \
+            "https://x-access-token:${PAT_TOKEN}@github.com/${REPO}.git" translator_repo
+
+          cd translator_repo
+          git sparse-checkout init --cone
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "BRANCH_ACTUAL=$(git branch --show-current)"
+          echo "REMOTE=$(git remote get-url origin | sed -E 's#https://[^@]+@#https://***@#')"
+
+      - name: Verify WAV files exist in chapter range
+        run: |
+          cd translator_repo
+          AUDIO_PREFIX="output/audio/${NOVEL_SLUG}"
+          echo "Looking for WAV files under output/audio/<NOVEL_SLUG> (slug_len=${#NOVEL_SLUG})"
+
+          mapfile -t WAV_PATHS < <(git ls-tree -r --name-only HEAD -- "$AUDIO_PREFIX" | grep -E 'chap_[0-9]+\.wav$' || true)
+          if [ "${#WAV_PATHS[@]}" -eq 0 ]; then
+            echo "::error::No chap_*.wav files found in ${AUDIO_PREFIX} on branch ${TRANSLATOR_BRANCH}."
+            git ls-tree -d --name-only HEAD -- output/audio || true
+            exit 1
+          fi
+
+          in_range=0
+          for wav_path in "${WAV_PATHS[@]}"; do
+            base="$(basename "$wav_path")"
+            chap_num="${base#chap_}"
+            chap_num="${chap_num%.wav}"
+            chap_num=$((10#$chap_num))
+            if [ "$chap_num" -ge "$START_CHAPTER" ] && [ "$chap_num" -le "$END_CHAPTER" ]; then
+              in_range=$((in_range + 1))
+            fi
+          done
+
+          if [ "$in_range" -eq 0 ]; then
+            echo "::error::No WAV files in chapters ${START_CHAPTER}-${END_CHAPTER} under ${AUDIO_PREFIX}."
+            exit 1
+          fi
+
+          echo "Found ${#WAV_PATHS[@]} WAV file(s) total, ${in_range} in requested range"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Hugging Face dependencies
+        run: |
+          python -m venv venv
+          source venv/bin/activate
+          python -m pip install --upgrade pip
+          pip install -r action/hf_requirements.txt
+
+      - name: Configure translator git identity
+        run: |
+          cd translator_repo
+          git config user.name "actions-bot"
+          git config user.email "actions@github.com"
+
+      - name: Upload WAVs to Hugging Face and delete from git
+        run: |
+          source venv/bin/activate
+          python -u action/upload_audio_to_hf.py
